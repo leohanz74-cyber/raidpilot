@@ -33,6 +33,9 @@ class FakeGame:
         self.menu_claim = False        # the attack menu offers a reward
         self.roster = None        # another army than the usual one
         self.red = []             # (x, y, radius): places outside the base that are red as well
+        self.red_edge = 1.05      # size of the red diamond compared to the village (1.05: about a tile more)
+        self.placed = []          # (name, x, y) of everything that was placed
+        self.hide_counts = False  # the counter of a card in use cannot be read any more
         self.close_up = False     # the camera is zoomed in
         self.zoom_method = "touch:0"
         self.zoom_ok = {"touch:0"}          # the ways of zooming this emulator understands
@@ -261,7 +264,8 @@ class FakeGame:
 
     def _deploy(self, x, y):
         name, count = self.army[self.selected][:2]
-        inside_base = abs(x / W - 0.505) / 0.37 + abs(y / H - 0.455) / 0.40 < 1
+        # The village diamond as measured on the real game; the ground next to it is red as well
+        inside_base = abs(x - 873) / 604 + abs(y - 460) / 456 < self.red_edge
         inside_base = inside_base or self.close_up  # all one can see is the base
         inside_base = inside_base or any((x - rx) ** 2 + (y - ry) ** 2 < r * r for rx, ry, r in self.red)
         if inside_base and name != "rage":
@@ -270,8 +274,12 @@ class FakeGame:
         if count == 0 or (count is None and self.deployed.get(name)):
             return
         self.deployed[name] = self.deployed.get(name, 0) + 1
+        self.placed.append((name, x, y))
         if count is not None:
             self.army[self.selected][1] -= 1
+            if count == 1:  # like the game: the next card is selected, further taps would place it
+                self.selected = next((i for i, (other, left, *_) in enumerate(self.army)
+                                      if left != 0 and not self.deployed.get(other)), self.selected)
         if name != "rage" and self.state == "scout":
             self.state = "battle"
             self.ticks = 0
@@ -415,7 +423,8 @@ class FakeGame:
                 if name == "event" and not used:
                     cv2.rectangle(image, (left + 6, 749), (left + 37, 779), (170, 215, 250), -1)
                 if count is not None:
-                    text(f"x{count}", left + 44, 776, 0.8)
+                    if not (self.hide_counts and count and self.deployed.get(name)):
+                        text(f"x{count}", left + 44, 776, 0.8)
                 elif placed:
                     raised = 3 if index == self.selected else 0
                     cv2.rectangle(image, (left + 4, 710 - raised), (left + CARD - 4, 733 - raised), (25, 25, 25), -1)

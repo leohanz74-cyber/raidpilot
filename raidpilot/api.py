@@ -20,6 +20,7 @@ from .version import VERSION
 SIZE = (440, 760)
 PROFILE = "profile.json"
 UPDATES = "update.json"
+UPDATE_EVERY = 60      # seconds between two looks for a new version
 
 
 def api_call(func):
@@ -50,15 +51,19 @@ class Api:
         self._frame = None
         self._window = None
         self._update = None
-        self._auto = False          # install the update found at the start without asking
+        self._auto = False          # install the update without asking, as soon as the bot is not running
         self._installing = False
+        self._package = None        # (version, file) fetched in advance
+        self._fetching = threading.Lock()
+        self._announced = None      # the version that was logged last
+        self._closed = threading.Event()
         self._log(f"RaidPilot {VERSION} started.")
         self._updated = self._remember_version()
         if self._updated:
             self._log(f"Update installed: RaidPilot is now version {VERSION}.", "good")
         threading.Thread(target=self._warm_up, daemon=True).start()
         if check_updates:
-            threading.Thread(target=self._look_for_update, daemon=True).start()
+            threading.Thread(target=self._watch_updates, daemon=True).start()
 
     def _attach(self, window) -> None:
         self._window = window
@@ -66,7 +71,13 @@ class Api:
     def _running(self) -> bool:
         return bool(self._bot and self._bot.running)
 
+    def _close(self) -> None:
+        """The window is closing."""
+        self._closed.set()
+        self._shutdown()
+
     def _shutdown(self) -> None:
+        """Stops the bot, if it runs."""
         if self._running():
             self._bot.stop()
             self._bot.join(5)
@@ -90,7 +101,9 @@ class Api:
         self._update = updater.check()
         if not self._update:
             return None
-        self._log(f"Update {self._update['version']} is available.", "good")
+        if self._update["version"] != self._announced:
+            self._announced = self._update["version"]
+            self._log(f"Update {self._announced} is available.", "good")
         return self._update["version"]
 
     def _remember_version(self) -> bool:
@@ -102,15 +115,47 @@ class Api:
         store.save(UPDATES, {**seen, "ran": VERSION})
         return before is not None or seen.get("tried") == VERSION
 
+    def _watch_updates(self) -> None:
+        self._look_for_update()
+        while not self._closed.wait(UPDATE_EVERY):
+            self._look_again()
+
     def _look_for_update(self) -> None:
-        """Runs once at the start. Only this finding is installed on its own, and each version only
-        once: an update that does not take must not restart the program again and again."""
         try:
             version = self._find_update()
         except updater.UpdateError as exc:
             self._log(f"Update check failed: {exc}", "warn")
             return
-        self._auto = bool(version) and store.load(UPDATES, {}).get("tried") != version
+        if version:
+            self._prepare(self._update)
+
+    def _look_again(self) -> None:
+        """The quick look every minute. Silent: being offline for a moment is no news."""
+        try:
+            version = updater.announced()
+        except updater.UpdateError:
+            return
+        have = self._package[0] if self._package else None
+        if version and updater.is_newer(version) and version != have and not self._installing:
+            self._look_for_update()
+
+    def _prepare(self, update: dict) -> None:
+        """Fetches the new version while the program goes on, so that installing takes only seconds.
+        Each version installs itself only once: an update that does not take must not restart the
+        program again and again."""
+        version = update["version"]
+        try:
+            self._fetch(update)
+        except updater.UpdateError as exc:
+            self._log(f"The update could not be downloaded yet: {exc}", "warn")
+            return
+        self._auto = store.load(UPDATES, {}).get("tried") != version
+
+    def _fetch(self, update: dict) -> bytes:
+        with self._fetching:
+            if not self._package or self._package[0] != update["version"]:
+                self._package = (update["version"], updater.fetch(update))
+            return self._package[1]
 
     def _player(self) -> str:
         return store.load(PROFILE, {}).get("player", "")
@@ -237,7 +282,6 @@ class Api:
                 raise ValueError("An update is being installed, one moment.")
             if self._running():
                 return
-            self._auto = False  # from now on only a click installs an update
             self._bot = Bot(self._adb, self._ocr, settings.load, self._stats, self._log,
                             emulator=self._mumu, on_player=self._save_player, on_capture=self._capture)
             self._log("Bot started.", "good")
@@ -263,7 +307,7 @@ class Api:
             "log": self._log.since(int(last_id)),
             "generation": self._log.generation,
             "update": self._update["version"] if self._update else None,
-            "auto_update": self._auto and not self._running(),
+            "auto_update": self._auto and not self._installing and not self._running(),
         }
 
     @api_call
@@ -276,11 +320,13 @@ class Api:
         version = self._find_update()
         if not version:
             self._log(f"RaidPilot {VERSION} is up to date.")
+        else:
+            threading.Thread(target=self._prepare, args=(self._update,), daemon=True).start()
         return {"update": version}
 
     @api_call
     def install_update(self, auto=False):
-        """auto: started by the window itself right after the start; never stops a running bot."""
+        """auto: started by the window itself; never stops a running bot."""
         with self._lock:
             update = self._update
             if auto and (not self._auto or self._running()):
@@ -293,7 +339,8 @@ class Api:
             self._shutdown()
             self._log(f"Installing update {update['version']}…")
             result = updater.install(
-                update, downloaded=lambda: auto and store.save(UPDATES, {**store.load(UPDATES, {}), "tried": update["version"]}))
+                update, data=self._fetch(update),
+                downloaded=lambda: auto and store.save(UPDATES, {**store.load(UPDATES, {}), "tried": update["version"]}))
         except Exception as exc:
             self._installing = False
             self._log(f"The update was not installed: {exc}", "warn")

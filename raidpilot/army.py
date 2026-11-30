@@ -1,5 +1,4 @@
 """Troop bar recognition and deployment planning."""
-import math
 import random
 import re
 from dataclasses import dataclass
@@ -9,6 +8,7 @@ import numpy as np
 
 from . import layout, templates
 
+LINE = 50                 # pixels outside the village where troops are placed
 COUNT_RE = re.compile(r"[x×X]\s?([0-9OolIS]{1,3})(?![0-9])")
 _DIGITS = str.maketrans("OolIS", "00115")
 
@@ -240,7 +240,7 @@ def choose_sides(style: str, army: str, rng=random, loot_side: str | None = None
         # Goblins loot best when they come from everywhere
         if army == "sneaky_goblin":
             return ["tl", "tr", "br", "bl"]
-        # Only the upper sides: the troop bar hides part of the lower ones, troops would bunch up there
+        # Only the upper sides: the troop bar hides most of the lower ones, troops would bunch up there
         return [rng.choice(["tl", "tr"])]
     return [style]
 
@@ -252,10 +252,37 @@ def line_span(army: str) -> tuple:
     return (0.0, 1.0)
 
 
+def spot(name: str, t: float, depth: float = LINE) -> tuple:
+    """The point at share t (0..1) of the usable part of a side, depth pixels outside the village."""
+    path = layout.path(name, depth) or layout.path(name, LINE)
+    return path[round(max(0.0, min(1.0, t)) * (len(path) - 1))]
+
+
+def line_points(names: list, count: int, depth: float = LINE, span=(0.0, 1.0)) -> list:
+    """count points spread evenly over the chosen sides (relative coordinates)."""
+    count = max(1, count)
+    points = []
+    per_side = [count // len(names) + (1 if i < count % len(names) else 0) for i in range(len(names))]
+    for name, amount in zip(names, per_side):
+        for i in range(amount):
+            t = (span[0] + span[1]) / 2 if amount == 1 else span[0] + (span[1] - span[0]) * i / (amount - 1)
+            points.append(spot(name, t, depth))
+    return points
+
+
+def spell_points(names: list, count: int) -> list:
+    """Spells go on the way from the troops to the middle, first near, then deeper."""
+    first = (count + 1) // 2
+    points = []
+    for amount, share in ((first, 0.30), (count - first, 0.55)):
+        if amount:
+            for x, y in line_points(names, amount, span=(0.2, 0.8)):
+                points.append(_inside(x + (layout.CENTER[0] - x) * share, y + (layout.CENTER[1] - y) * share))
+    return points
+
+
 def _inside(x: float, y: float) -> tuple:
     """Moves a point towards the middle of the map until it is not on a button."""
-    x = min(0.985, max(0.015, x))
-    y = min(0.79, max(0.03, y))
     for _ in range(20):
         if not layout.blocked(x, y):
             break
@@ -264,37 +291,19 @@ def _inside(x: float, y: float) -> tuple:
     return (x, y)
 
 
-def spot(name: str, t: float, outward: float = 0.0) -> tuple:
-    """The point at share t (0..1) of a side, moved away from the middle by outward."""
-    (x1, y1), (x2, y2) = layout.SIDES[name]
-    x = x1 + (x2 - x1) * t
-    y = y1 + (y2 - y1) * t
-    if outward:
-        dx, dy = x - layout.CENTER[0], y - layout.CENTER[1]
-        length = math.hypot(dx, dy) or 1
-        x += dx / length * outward
-        y += dy / length * outward
-    return _inside(x, y)
+# Sides to fall back to if the chosen one takes no troops: the neighbours first
+NEIGHBOURS = {"tl": ("tr", "bl", "br"), "tr": ("tl", "br", "bl"),
+              "bl": ("tl", "br", "tr"), "br": ("tr", "bl", "tl")}
 
 
-def line_points(names: list, count: int, outward: float = 0.0, span=(0.0, 1.0)) -> list:
-    """count points spread evenly over the chosen sides (relative coordinates)."""
-    count = max(1, count)
-    points = []
-    per_side = [count // len(names) + (1 if i < count % len(names) else 0) for i in range(len(names))]
-    for name, amount in zip(names, per_side):
-        for i in range(amount):
-            t = 0.5 if amount == 1 else span[0] + (span[1] - span[0]) * i / (amount - 1)
-            points.append(spot(name, t, outward))
-    return points
+def fallback_sides(sides: list) -> list:
+    """The chosen sides, then every other side alone, so that there is always somewhere left to try."""
+    others = [name for name in NEIGHBOURS[sides[0]] if len(sides) > 1 or name != sides[0]]
+    return [list(sides)] + [[name] for name in others]
 
 
-def spell_points(names: list, count: int) -> list:
-    """Spells go on the way from the deployment side to the middle, first near, then deeper."""
-    first = (count + 1) // 2
-    points = []
-    for amount, depth in ((first, 0.38), (count - first, 0.62)):
-        if amount:
-            for x, y in line_points(names, amount, span=(0.2, 0.8)):
-                points.append((x + (layout.CENTER[0] - x) * depth, y + (layout.CENTER[1] - y) * depth))
-    return points
+def card_empty(image, left: int, right: int) -> bool:
+    """A card without anything left to place turns grey."""
+    height = image.shape[0]
+    art = image[int(layout.HERO_ART[0] * height):int(layout.HERO_ART[1] * height), left + 12:right - 12]
+    return art.size > 0 and float(cv2.cvtColor(art, cv2.COLOR_BGR2HSV)[:, :, 1].mean()) < 40

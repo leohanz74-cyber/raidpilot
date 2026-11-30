@@ -216,12 +216,12 @@ $("#webhook-remove").onclick = async () => {
   if (result.ok) { applySettings(result.settings); $("#webhook").value = ""; $("#discord-panel").hidden = true; }
 };
 
-// auto: right after the start, without a click
+// auto: without a click, whenever the bot is not running
 async function installUpdate(auto = false) {
   const banner = $("#update-banner");
   banner.disabled = true;
   banner.hidden = false;
-  banner.textContent = "Downloading update…";
+  banner.textContent = "Installing update…";
   const result = await must("install_update", auto);
   if (result.ok && result.result) banner.textContent = "Restarting…"; else banner.disabled = false;
 }
@@ -236,8 +236,9 @@ $("#check-update").onclick = async e => {
   button.disabled = false;
   if (!result.ok) { note.className = "hint bad"; note.textContent = result.error; return; }
   note.className = "hint good";
-  note.textContent = result.update ? `Version ${result.update} is available. Click "Install" at the top.`
-    : "You are up to date.";
+  note.textContent = !result.update ? "You are up to date."
+    : state.running ? `Version ${result.update} found. It installs as soon as the bot is stopped.`
+    : `Version ${result.update} found. It is being installed…`;
 };
 
 // ---------- start ----------

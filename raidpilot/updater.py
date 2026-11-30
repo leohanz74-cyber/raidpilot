@@ -15,6 +15,7 @@ from pathlib import Path, PurePosixPath
 from .version import REPO, VERSION
 
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
+LATEST_PAGE = f"https://github.com/{REPO}/releases/latest"
 SOURCE_ASSET = "RaidPilot-source.zip"
 SETUP_SUFFIX = "-Setup.exe"
 ROOT_FILES = {"requirements.txt", "START.bat", "BUILD.bat", "README.md", "main.py"}
@@ -35,6 +36,28 @@ def version_tuple(text: str) -> tuple:
 
 def is_newer(remote: str, local: str = VERSION) -> bool:
     return version_tuple(remote) > version_tuple(local)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # the address of the forwarding is all that is wanted
+
+
+def announced(opener=None):
+    """The number of the latest release, read from the address its web page forwards to. Unlike
+    check() this does not count against GitHub's limit of 60 questions an hour."""
+    opener = opener or urllib.request.build_opener(_NoRedirect).open
+    request = urllib.request.Request(LATEST_PAGE, method="HEAD", headers={"User-Agent": "RaidPilot"})
+    try:
+        with opener(request, timeout=10):
+            return None
+    except urllib.error.HTTPError as exc:
+        if exc.code in (301, 302, 303, 307, 308):
+            _, found, tag = str(exc.headers.get("Location", "")).partition("/releases/tag/")
+            return tag.lstrip("vV") if found else None
+        raise UpdateError(f"GitHub answered with error {exc.code}.") from exc
+    except OSError as exc:
+        raise UpdateError("No connection to GitHub.") from exc
 
 
 def check(opener=urllib.request.urlopen):
@@ -119,11 +142,16 @@ def _launch_setup(setup: Path) -> None:
                      env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
 
 
-def install(info: dict, downloaded=None) -> str:
-    """Returns 'exit' (installer is running) or 'restart' (files replaced).
-    downloaded is called once the new version is here and about to be installed."""
+def fetch(info: dict) -> bytes:
+    """The file of the new version that fits this copy of the program."""
+    return download(pick_asset(info, bool(getattr(sys, "frozen", False))))
+
+
+def install(info: dict, downloaded=None, data: bytes | None = None) -> str:
+    """Returns 'exit' (installer is running) or 'restart' (files replaced). data: the file, if it
+    was fetched before. downloaded is called once the new version is here and about to be installed."""
     frozen = bool(getattr(sys, "frozen", False))
-    data = download(pick_asset(info, frozen))
+    data = data or fetch(info)
     if downloaded:
         downloaded()
     if frozen:

@@ -31,7 +31,7 @@ def main() -> None:
             frameless=True, easy_drag=False, resizable=False, background_color="#0d111f",
         )
         api._attach(window)
-        window.events.closing += api._shutdown
+        window.events.closing += api._close
         webview.start()
     except Exception:
         report = traceback.format_exc()

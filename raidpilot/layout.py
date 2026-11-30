@@ -79,14 +79,13 @@ POINTS = {
 # Close buttons (red with a white cross) are only looked for in this upper part of the screen
 CLOSE_BELOW = 0.45
 
-# Deployment lines just outside the red boundary when the map is zoomed out completely
-SIDES = {
-    "tl": ((0.120, 0.428), (0.420, 0.052)),   # along the outer grass strip, outside the red line
-    "tr": ((0.580, 0.052), (0.880, 0.428)),
-    "bl": ((0.135, 0.545), (0.300, 0.765)),
-    "br": ((0.865, 0.540), (0.690, 0.775)),
-}
-CENTER = (0.505, 0.455)
+# The village diamond when the map is zoomed out completely. The camera then always stands the same
+# way: measured on many opponents, to the pixel.
+CENTER = (873 / 1600, 460 / 900)
+_LEFT, _TOP = (269 / 1600, CENTER[1]), (CENTER[0], 4 / 900)
+_RIGHT, _BOTTOM = (1477 / 1600, CENTER[1]), (CENTER[0], 916 / 900)
+# The four edges of the diamond: the border of the buildable ground
+SIDES = {"tl": (_LEFT, _TOP), "tr": (_TOP, _RIGHT), "bl": (_LEFT, _BOTTOM), "br": (_RIGHT, _BOTTOM)}
 
 # Areas with buttons or panels: troops are never tapped there
 BLOCKED = (
@@ -94,6 +93,7 @@ BLOCKED = (
     (0.76, 0.00, 1.00, 0.22),   # own resources
     (0.435, 0.00, 0.565, 0.10), # battle timer
     (0.00, 0.69, 0.14, 0.81),   # End Battle
+    (0.135, 0.70, 0.47, 0.81),  # Boost Army / Boost Heroes, later the hero equipment
     (0.81, 0.62, 1.00, 0.81),   # Next / damage
     (0.00, 0.80, 1.00, 1.00),   # troop bar
 )
@@ -112,3 +112,23 @@ BREAK_WORDS = ("personalbreak", "takeabreak", "timeforabreak")
 
 def blocked(x: float, y: float) -> bool:
     return any(x0 <= x <= x1 and y0 <= y <= y1 for x0, y0, x1, y1 in BLOCKED)
+
+
+def along(side: str, t: float, depth: float) -> tuple:
+    """The point at share t (0..1) of an edge, depth pixels (at 1600x900) outside the village."""
+    (x1, y1), (x2, y2) = SIDES[side]
+    ex, ey = (x2 - x1) * 1600, (y2 - y1) * 900
+    nx, ny = ey, -ex  # at right angles to the edge ...
+    if nx * ((x1 + x2) / 2 - CENTER[0]) * 1600 + ny * ((y1 + y2) / 2 - CENTER[1]) * 900 < 0:
+        nx, ny = -nx, -ny  # ... pointing away from the middle
+    length = (nx * nx + ny * ny) ** 0.5
+    return (x1 + (x2 - x1) * t + nx / length * depth / 1600,
+            y1 + (y2 - y1) * t + ny / length * depth / 900)
+
+
+def path(side: str, depth: float) -> list:
+    """The line depth pixels outside an edge, as far as troops can be tapped there: on the screen
+    and not under a button."""
+    points = (along(side, step / 240, depth) for step in range(241))
+    return [(x, y) for x, y in points if 0.015 <= x <= 0.985 and 0.04 <= y <= 0.79 and not blocked(x, y)]
+

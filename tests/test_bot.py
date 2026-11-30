@@ -1,6 +1,6 @@
 """End to end: the real automation with real text recognition against the simulated game."""
 import pytest
-from raidpilot import settings
+from raidpilot import army, layout, settings
 from raidpilot.bot import Bot
 from raidpilot import notify
 from raidpilot.logbook import Log
@@ -12,7 +12,7 @@ from .fakegame import FakeGame, FakeMumu
 
 def run_bot(game, ocr, emulator=None, attacks=1, **overrides):
     config = settings.load()
-    config.update({"style": "tl"}, **overrides)
+    config.update({"style": "tl", "max_storage": 20_000_000}, **overrides)  # walls from 16M on
     log, stats = Log(to_file=False), Stats("test")
     names = []
     bot = Bot(game, ocr, lambda: config, stats, log, emulator=emulator, clock=game.clock, sleep=game.sleep,
@@ -58,7 +58,8 @@ def test_all_toggles(ocr):
 
 
 def middle_of_top_left():
-    return (int(0.27 * 1600), int(0.24 * 900))
+    x, y = army.spot("tl", 0.5)
+    return (int(x * 1600), int(y * 900))
 
 
 def test_red_spot_in_the_middle_of_the_side(ocr):
@@ -69,6 +70,71 @@ def test_red_spot_in_the_middle_of_the_side(ocr):
     assert not bot.last_error and stats.session["attacks"] == 1, log
     assert game.deployed == {"dragon": 14, "king": 1, "queen": 1, "warden": 1}, (game.deployed, log)
     assert not [line for line in log if "could not be deployed" in line], log
+
+
+QUADRANTS = {"tl": lambda x, y: x < 873 and y < 460, "tr": lambda x, y: x > 873 and y < 460,
+             "bl": lambda x, y: x < 873 and y > 460, "br": lambda x, y: x > 873 and y > 460}
+FULL_ARMY = {"dragon": 14, "king": 1, "queen": 1, "warden": 1}
+
+
+def positions(game, *names):
+    return [(x, y) for name, x, y in game.placed if name in names]
+
+
+@pytest.mark.parametrize("side", layout.SIDES)
+def test_everything_is_placed_along_the_chosen_side(ocr, side):
+    game = FakeGame(loots=[(900_000, 900_000, 0)])
+    bot, stats, log = run_bot(game, ocr, heroes=True, spell="none", style=side)
+    assert not bot.last_error and game.deployed == FULL_ARMY, (game.deployed, log)
+    assert all(QUADRANTS[side](x, y) for x, y in positions(game, *FULL_ARMY)), game.placed
+    assert not [e for e in game.events if e == "redzone"] and not [l for l in log if "room" in l], log
+    battle = [(x / 1600, y / 900) for state, x, y in game.taps if state in ("scout", "battle") and y < 720]
+    assert not [point for point in battle if layout.blocked(*point) and point[0] > 0.14], "a button was tapped"
+
+
+@pytest.mark.parametrize("side", ["tl", "tr"])
+def test_heroes_get_their_own_places_along_the_side(ocr, side):
+    game = FakeGame(loots=[(900_000, 900_000, 0)])
+    bot, _, log = run_bot(game, ocr, heroes=True, spell="none", style=side)
+    heroes = positions(game, "king", "queen", "warden")
+    assert len(heroes) == 3, log
+    gaps = [((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 for i, a in enumerate(heroes) for b in heroes[i + 1:]]
+    assert min(gaps) > 100, heroes
+    dragons = positions(game, "dragon")
+    assert max(x for x, _ in dragons) - min(x for x, _ in dragons) > 350, "spread along the whole side"
+
+
+def test_big_base_takes_the_army_farther_out(ocr):
+    game = FakeGame(loots=[(900_000, 900_000, 0)])
+    game.red_edge = 1.17  # red up to 60 pixels outside the village
+    bot, stats, log = run_bot(game, ocr, heroes=True, spell="none", style="tr")
+    assert not bot.last_error and game.deployed == FULL_ARMY, (game.deployed, log)
+    assert all(QUADRANTS["tr"](x, y) for x, y in positions(game, *FULL_ARMY))
+    assert not [line for line in log if "could not be" in line], log
+
+
+def test_a_side_without_any_room_is_replaced(ocr):
+    game = FakeGame(loots=[(900_000, 900_000, 0)])
+    for depth in (35, 70, 110):
+        for step in range(2, 19):
+            x, y = layout.along("tl", step / 20, depth)
+            game.red.append((x * 1600, y * 900, 45))
+    for x, y in layout.path("tl", 50) + layout.path("tl", 90):
+        game.red.append((x * 1600, y * 900, 30))
+    bot, stats, log = run_bot(game, ocr, heroes=True, spell="rage", style="tl")
+    assert not bot.last_error and game.deployed == dict(FULL_ARMY, rage=5), (game.deployed, log)
+    assert [line for line in log if "using Top Right as well" in line], log
+    spells = positions(game, "rage")
+    assert all(x > 873 for x, _ in spells), "spells follow the troops"
+
+
+def test_troops_with_an_unreadable_counter_are_still_all_placed(ocr):
+    game = FakeGame(loots=[(900_000, 900_000, 0)])
+    game.hide_counts = True
+    x, y = middle_of_top_left()
+    game.red = [(x, y, 70)]  # a few do not arrive at the first try
+    bot, _, log = run_bot(game, ocr, spell="none")
+    assert not bot.last_error and game.deployed == {"dragon": 14}, (game.deployed, log)
 
 
 def card(name, count, left):
@@ -141,13 +207,13 @@ def test_game_is_not_relaunched_when_the_village_is_open(ocr):
     assert game.events.count("zoom:home") == 1
 
 
-@pytest.mark.parametrize("gold,tried", [(15_600_000, True), (15_000_000, False)])
-def test_walls_start_at_half_full_storage(ocr, gold, tried):
+@pytest.mark.parametrize("gold,tried", [(24_900_000, True), (24_000_000, False)])
+def test_walls_start_at_80_percent_storage(ocr, gold, tried):
     game = FakeGame(loots=[(900_000, 900_000, 0)], storage=(gold, 1_000_000))
-    bot, stats, log = run_bot(game, ocr, walls=True)
+    bot, stats, log = run_bot(game, ocr, walls=True, max_storage=31_000_000)
     assert not bot.last_error, log
     assert any(e.startswith("wall:") for e in game.events) == tried, (game.events, log)
-    waiting = [line for line in log if line.startswith("Walls start once gold or elixir reaches 15.5M")]
+    waiting = [line for line in log if line.startswith("Walls start once gold or elixir reaches 24.8M (80%")]
     assert len(waiting) == (0 if tried else 1), log
 
 

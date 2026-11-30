@@ -1,6 +1,7 @@
 import hashlib
 import io
 import sys
+import urllib.error
 import zipfile
 
 import cv2
@@ -238,12 +239,13 @@ def test_window_api(ocr):
 def test_update_at_start_installs_itself_once(ocr, monkeypatch):
     installed = []
 
-    def install(info, downloaded=None):
+    def install(info, downloaded=None, data=None):
         downloaded()
         installed.append(info["version"])
         return "exit"
 
     monkeypatch.setattr(updater, "check", lambda: {"version": "9.0.0", "assets": []})
+    monkeypatch.setattr(updater, "fetch", lambda update: b"setup")
     monkeypatch.setattr(updater, "install", install)
     api = Api(adb=FakeGame(), ocr=ocr, emulator=None, check_updates=False)
     assert api.poll()["auto_update"] is False
@@ -270,16 +272,18 @@ def test_first_start_after_an_update_says_so(ocr):
 
 def test_update_never_interrupts_a_running_bot(ocr, monkeypatch):
     monkeypatch.setattr(updater, "check", lambda: {"version": "9.0.0", "assets": []})
+    monkeypatch.setattr(updater, "fetch", lambda update: b"setup")
     monkeypatch.setattr(updater, "install", lambda *a, **k: pytest.fail("must not install"))
     api = Api(adb=FakeGame(), ocr=ocr, emulator=None, check_updates=False)
     api._look_for_update()
     monkeypatch.setattr(api, "_running", lambda: True)
     assert api.poll()["auto_update"] is False and api.install_update(True)["result"] is None
-    # Once START was pressed, only a click installs it, also after the bot has stopped
+    assert api.poll()["update"] == "9.0.0"
+    # As soon as the bot has stopped it installs itself
     monkeypatch.setattr(api, "_running", lambda: False)
     monkeypatch.setattr(Bot, "start", lambda self: None)
     api.start()
-    assert api.poll()["auto_update"] is False and api.poll()["update"] == "9.0.0"
+    assert api.poll()["auto_update"] is True
 
 
 def test_frozen_update_runs_the_installer(tmp_path, monkeypatch):
@@ -298,10 +302,11 @@ def test_frozen_update_runs_the_installer(tmp_path, monkeypatch):
 
 
 def test_failed_update_leaves_the_app_usable(ocr, monkeypatch):
-    def install(info, downloaded=None):
+    def install(info, downloaded=None, data=None):
         raise updater.UpdateError("Download failed.")
 
     monkeypatch.setattr(updater, "check", lambda: {"version": "9.0.0", "assets": []})
+    monkeypatch.setattr(updater, "fetch", lambda update: b"setup")
     monkeypatch.setattr(updater, "install", install)
     api = Api(adb=FakeGame(), ocr=ocr, emulator=None, check_updates=False)
     api._look_for_update()
@@ -320,6 +325,7 @@ def test_check_for_updates_button(ocr, monkeypatch):
     monkeypatch.setattr(updater, "check", lambda: None)
     assert api.check_update() == {"ok": True, "update": None} and api.poll()["update"] is None
     monkeypatch.setattr(updater, "check", lambda: {"version": "9.0.0", "assets": []})
+    monkeypatch.setattr(updater, "fetch", lambda update: b"setup")
     assert api.check_update()["update"] == "9.0.0" and api.poll()["update"] == "9.0.0"
 
     def offline():
@@ -480,4 +486,71 @@ def test_farm_report_card_shows_totals_news_and_rate():
     assert fields["Attacks"] == "4 (+1)" and fields["Status"] == "Fighting" and card["footer"]["text"] == "Running for 30m"
     early = notify.report("x", dict(now, runtime=30))
     assert "per hour" not in str(early) and "since" not in str(early)
+
+
+def test_quick_look_reads_the_forwarding_of_the_release_page():
+    def answers(code, location):
+        def opener(request, timeout):
+            assert request.get_method() == "HEAD" and request.full_url.endswith("/releases/latest")
+            raise urllib.error.HTTPError(request.full_url, code, "", {"Location": location}, None)
+        return opener
+
+    page = "https://github.com/leohanz74-cyber/raidpilot/releases"
+    assert updater.announced(answers(302, page + "/tag/v9.1.0")) == "9.1.0"
+    assert updater.announced(answers(302, page)) is None  # nothing released
+    with pytest.raises(updater.UpdateError):
+        updater.announced(answers(500, ""))
+
+
+def test_a_release_that_appears_later_is_fetched_and_installed_when_idle(ocr, monkeypatch):
+    released, questions, fetched, installed = [], [], [], []
+
+    def check():
+        questions.append(1)
+        return {"version": released[-1], "assets": []} if released else None
+
+    monkeypatch.setattr(updater, "check", check)
+    monkeypatch.setattr(updater, "announced", lambda: released[-1] if released else VERSION)
+    monkeypatch.setattr(updater, "fetch", lambda update: fetched.append(update["version"]) or b"setup")
+
+    def install(info, downloaded=None, data=None):
+        installed.append((info["version"], data))
+        downloaded()
+        return "exit"
+
+    monkeypatch.setattr(updater, "install", install)
+    api = Api(adb=FakeGame(), ocr=ocr, emulator=None, check_updates=False)
+    api._restart = lambda relaunch: None
+    for _ in range(3):
+        api._look_again()
+    assert not questions and not api.poll()["auto_update"], "nothing new: GitHub's limited interface is left alone"
+    released.append("9.0.0")
+    monkeypatch.setattr(api, "_running", lambda: True)
+    api._look_again()
+    api._look_again()
+    assert fetched == ["9.0.0"] and len(questions) == 1 and not api.poll()["auto_update"]
+    monkeypatch.setattr(api, "_running", lambda: False)
+    assert api.poll()["auto_update"] is True
+    assert api.install_update(True)["result"] == "exit" and installed == [("9.0.0", b"setup")]
+    assert fetched == ["9.0.0"], "fetched once, in advance"
+    assert [line["text"] for line in api._log.since()].count("Update 9.0.0 is available.") == 1
+
+
+def test_a_failed_download_is_tried_again_a_minute_later(ocr, monkeypatch):
+    attempts = []
+
+    def fetch(update):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise updater.UpdateError("Download failed.")
+        return b"setup"
+
+    monkeypatch.setattr(updater, "check", lambda: {"version": "9.0.0", "assets": []})
+    monkeypatch.setattr(updater, "announced", lambda: "9.0.0")
+    monkeypatch.setattr(updater, "fetch", fetch)
+    api = Api(adb=FakeGame(), ocr=ocr, emulator=None, check_updates=False)
+    api._look_for_update()
+    assert api.poll()["auto_update"] is False and api.poll()["update"] == "9.0.0"
+    api._look_again()
+    assert api.poll()["auto_update"] is True and len(attempts) == 2
 

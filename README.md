@@ -43,7 +43,7 @@ above. The file is not signed, so Windows may show "Windows protected your PC": 
 | Deploy Heroes Automatically | **Off by default.** Hero cards are never touched while off. |
 | Use Siege Machines | Deploys the siege machine card. |
 | Use Event Troops | Deploys cards with the event badge, plus icons saved with "Capture Event Troop". |
-| Auto Upgrade Walls (Beta) | Once gold or elixir reaches half of Max Storage Capacity: opens the builder list, picks a wall, upgrades it with gold or elixir and repeats until no wall in the list can be paid or both resources are below 1M (at most 15 per visit). Then it closes the list, zooms out and goes on attacking; if the camera does not move, it restarts the game first. It can use up most of both storages. Needs a free builder. Never uses wall rings and never confirms gem dialogs. |
+| Auto Upgrade Walls (Beta) | Once gold or elixir reaches 80% of Max Storage Capacity: opens the builder list, picks a wall, upgrades it with gold or elixir and repeats until no wall in the list can be paid or both resources are below 1M (at most 15 per visit). Then it closes the list, zooms out and goes on attacking; if the camera does not move, it restarts the game first. It can use up most of both storages. Needs a free builder. Never uses wall rings and never confirms gem dialogs. |
 | Stop When Storage Is Full | Stops once gold and elixir are full. |
 | Donate Troops Before Attack (Beta) | Answers donation requests in the clan chat. Never spends gems. |
 
@@ -66,8 +66,12 @@ lower processor priority than the emulator and works at a calm, fixed pace to ke
 
 Nothing about the army is fixed: every battle the troop bar is read again, so any number of troops and
 heroes works (it depends on the Town Hall). A hero whose card is grey or missing, for example one that is
-not available, is left out. If a building makes part of the deployment side red, other places along that
-side are tried.
+not available, is left out.
+
+Troops are spread evenly along one edge of the village diamond, just outside it, and each hero gets its
+own place along the same edge. If ground there is red, the app tries other places on the line, lines
+farther out or closer and finally the other edges, until the card is empty. The lower edges are partly
+hidden behind the troop bar and the buttons, so troops stand closer together there.
 
 ## When a battle ends
 
@@ -77,7 +81,8 @@ second 50) or when almost nothing is left. The loot gained so far is kept; endin
 ## Most Loot
 
 Before deploying, the app looks for gold and elixir storages on the zoomed out opponent base and deploys on
-the side closest to them. The log names the side and how many storages were recognised;
+the one edge (top left, top right, bottom left or bottom right) closest to them. The log names the side
+and how many storages were recognised;
 `captures/last_loot.png` shows them marked. The recognition (`raidpilot/storages.onnx`) learned from a small
 number of high Town Hall bases: unusual building skins or sceneries can be missed or mistaken. With fewer
 than two recognised storages a random upper side is used.
@@ -101,9 +106,10 @@ The **Log** tab says which step failed. Log file, settings and the latest pictur
 
 ## Updates
 
-When the app starts, a new version is downloaded, installed and started on its own. This never happens
-while the bot is running. **Check for Updates** on the **Settings** tab looks again later; then
-"Install version …" at the top installs it with a click.
+The app looks for a new version at the start and then every minute, fetches it in the background and
+installs and starts it on its own as soon as the bot is not running: at once, or right after it stops.
+A running bot is never interrupted; "Install version …" at the top installs earlier with a click.
+**Check for Updates** on the **Settings** tab looks at once.
 
 To publish one: push a new number in `raidpilot/version.py` to `main`. GitHub builds the installer and
 the source package.
@@ -112,7 +118,7 @@ the source package.
 
 ```
 pip install -r requirements.txt pytest
-python -m pytest
+python -m pytest                      # with pytest-xdist: python -m pytest -n 4
 python tools/devserver.py --fake     # window in a browser: http://127.0.0.1:8765/?dev
 ```
 

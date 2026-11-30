@@ -99,8 +99,8 @@ def mark(image, found, side) -> np.ndarray:
         cv2.circle(picture, center, 40, (0, 0, 0), 6)
         cv2.circle(picture, center, 40, colour, 3)
     if side:
-        start, end = (tuple(int(v) for v in (x * width, y * height)) for x, y in layout.SIDES[side])
-        cv2.line(picture, start, end, (255, 255, 255), 6)
+        for x, y in layout.path(side, 50)[::4]:  # where the troops will be placed
+            cv2.circle(picture, (int(x * width), int(y * height)), 4, (255, 255, 255), -1)
     return picture
 
 

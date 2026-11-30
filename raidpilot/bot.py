@@ -28,19 +28,23 @@ COUNT_PAUSE = 0.7         # until the counter of a card shows what has landed
 TROOP_LOOKS = 5           # attempts to read the troop bar before a battle is given up
 ABILITY_DELAY = 12        # seconds after the heroes are placed
 WARDEN_GAP = 5            # the Grand Warden's ability comes this much after all others
-LINE_STEPS = (0.0, 0.012, -0.025, -0.045, -0.065)   # tried in turn when nothing lands on the line
-# Single places along a side, for what did not land: a building can make a stretch of the line red
+# Pixels (at 1600x900) outside the village, tried in turn when nothing lands: first farther out, because
+# buildings at the border make the ground next to them red
+LINE_STEPS = (army.LINE, 70, 90, 35, 110)
+# Other places along a side, for the second try on a line
 SPOTS = (0.5, 0.2, 0.8, 0.35, 0.65, 0.05, 0.95)
-# (place along the side, further out) for a hero, in the order they are tried
-HERO_SPOTS = ((0.5, 0.0), (0.2, 0.0), (0.8, 0.0), (0.35, 0.012), (0.65, 0.012), (0.05, 0.0), (0.95, 0.0),
-              (0.5, 0.03), (0.65, 0.03), (0.35, 0.03))
-DEPLOY_TRIES = 14         # rounds per troop card before the rest is given up
+DEPLOY_TIME = 45            # seconds per troop card before the rest is given up
+BLIND_PLACES = 8            # lines without a single troop on the field until the view counts as wrong
+HERO_SHIFTS = (0.0, 0.08, -0.08, 0.2, -0.2)     # tried around the own place of a hero
+HERO_TRIES = 14
+UNREAD_TAPS = 7             # single taps on a line before the next one, while the counter is unreadable
+HERO_GAP = 60               # pixels between two heroes
 MAX_SEARCHES = 60
 UNKNOWN_RELAUNCH = 16     # unknown pictures in a row until the game is restarted
 BOOT_TIMEOUT = 240
 WALLS_PER_VISIT = 15
 WALL_SCROLLS = 22         # swipes through the builder list while looking for walls
-WALL_TRIGGER = 0.5        # walls are upgraded once a storage is this full
+WALL_TRIGGER = 0.8        # walls are upgraded once a storage is this full
 WALL_FLOOR = 1_000_000    # after buying, stop when gold and elixir are both below this
 LOWER_STEP = 0.15         # how much of the Minimum Loot one step takes away
 LOWER_FLOOR = 0.5         # it is never lowered below this share
@@ -81,6 +85,7 @@ class Bot:
         self.on_capture = on_capture
         self._zoomed = False
         self._counted = False
+        self._on_side = {}
         self._dry_since = None       # since when the search has found nobody
         self._lowered = None         # the lowered Minimum Loot that was logged last
         self._storage = None         # own gold and elixir as last seen
@@ -573,8 +578,9 @@ class Bot:
         capacity = settings["max_storage"]
         if settings["walls"] and max(values) < capacity * WALL_TRIGGER:
             self._warn_once("walls_wait", f"Walls start once gold or elixir reaches "
-                            f"{notify.short(capacity * WALL_TRIGGER)} (half of Max Storage Capacity). Now: "
-                            f"{notify.short(values[0])} gold, {notify.short(values[1])} elixir.", "info")
+                            f"{notify.short(capacity * WALL_TRIGGER)} ({WALL_TRIGGER:.0%} of Max Storage "
+                            f"Capacity). Now: {notify.short(values[0])} gold, {notify.short(values[1])} elixir.",
+                            "info")
         elif settings["walls"]:
             if self._wall_pause:
                 self._wall_pause -= 1
@@ -721,22 +727,30 @@ class Bot:
         self.log("Deploying from: " + ", ".join(SIDE_NAMES[s] for s in sides))
         wardens = {s.index for s in slots if s.role == "hero" and army.is_warden(shot.image, s.left, s.right)}
         started = self.clock()
-        outward, placed = 0.0, 0
+        used, placed = None, 0  # used: the line troops landed on last, as (sides, distance)
+        self._on_side = {}      # sides -> how many troops landed there
         for slot in troops:
-            outward, landed = self._deploy(shot, slot, sides, span, outward)
+            used, landed = self._deploy(shot, slot, sides, span, used, blind=not placed)
             placed += landed
             if not placed:  # not one place on any line took a troop
                 self._leave_unplaceable()
                 return
+        if self._on_side:  # heroes and spells go where most troops are
+            sides = list(max(self._on_side, key=self._on_side.get))
+        if used and used[0] != tuple(sides):
+            used = None
 
         if settings["siege"]:
             for slot in (s for s in slots if s.role == "siege" and s.count):
-                self._deploy(shot, slot, sides[:1], (0.5, 0.5), outward)
+                self._deploy(shot, slot, sides[:1], (0.5, 0.5), used)
         heroes = []
         if settings["heroes"]:
-            spots = list(HERO_SPOTS)
-            heroes = [s for s in slots if s.role == "hero"
-                      and self._deploy_hero(shot, s, sides, outward, spots)]
+            # A grey card before the battle: the hero is not available (for example upgrading)
+            ready = [s for s in slots if s.role == "hero"
+                     and not army.hero_deployed(shot.image, s.left, s.right)]
+            taken = []
+            heroes = [s for number, s in enumerate(ready)
+                      if self._deploy_hero(shot, s, sides, used, number, len(ready), taken)]
         abilities = self._plan_abilities(heroes, wardens)
         self.log(f"Army deployed after {self.clock() - started:.0f} s.")
 
@@ -795,63 +809,105 @@ class Bot:
             self.log("Storages not recognised on this base, using a random side.", "warn")
         return side
 
-    def _deploy(self, shot, slot, sides, span, outward: float = 0.0) -> tuple:
-        """Places all troops of one card, however many there are: spread along the whole line first,
-        what is left at single places. Returns the line (distance outwards) on which troops landed
-        and how many were placed."""
+    def _places(self, sides, first) -> list:
+        """Everywhere troops can go, as (sides, distance): first where the last ones landed, then the
+        chosen sides at every distance, then the other sides, so that there is always another try."""
+        places = [(tuple(group), depth) for group in army.fallback_sides(sides) for depth in LINE_STEPS]
+        if first in places:
+            places.remove(first)
+            places.insert(0, first)
+        return places
+
+    def _cards_left(self, slot):
+        """What a troop card still holds, or None if it holds something but the number is unreadable."""
+        shot = self._shot()
+        left = army.card_count(shot, slot.left, slot.right)
+        if left is None:  # look once more before believing it
+            self._wait(0.4)
+            shot = self._shot()
+            left = army.card_count(shot, slot.left, slot.right)
+        if left is None and army.card_empty(shot.image, slot.left, slot.right):
+            return 0
+        return left
+
+    def _deploy(self, shot, slot, sides, span, first=None, blind: bool = False) -> tuple:
+        """Places all troops of one card, however many there are, evenly along a side. What does not
+        arrive (red ground) is tried again at other places on that line, on lines farther out or closer
+        and at last on the other sides. Never taps more often than troops are left, because the game
+        then goes on with the next card. Returns the line troops landed on and how many were placed.
+        blind: nothing is on the field yet; give up early if nothing arrives anywhere."""
         remaining = slot.count
-        step = LINE_STEPS.index(outward) if outward in LINE_STEPS else 0
-        landed = outward
-        used = 0  # single places tried on this line
-        for attempt in range(DEPLOY_TRIES):
+        places = self._places(sides, first)
+        end = self.clock() + DEPLOY_TIME
+        landed = first
+        number = misses = unread = 0
+        while number < len(places) and self.clock() < end:
+            if blind and remaining == slot.count and number >= BLIND_PLACES:
+                break
+            group, depth = places[number]
             self._tap((slot.x, slot.y), TAP_PAUSE)
-            whole = attempt == 0 or remaining > len(SPOTS)
-            if whole:
-                places = army.line_points(sides, min(remaining, 40), LINE_STEPS[step], span)
-            else:
-                places = [army.spot(sides[n % len(sides)], SPOTS[n % len(SPOTS)], LINE_STEPS[step])
-                          for n in range(used, used + remaining)]
-                used += remaining
-            points = [shot.px(p) for p in places]
-            for first in range(0, len(points), 8):
-                if first:
+            amount = min(remaining, 40)
+            if unread:  # one by one, each at another place
+                spots = [army.spot(group[unread % len(group)], SPOTS[unread % len(SPOTS)], depth)]
+            elif not misses:
+                spots = army.line_points(group, amount, depth, span)
+            else:  # other places on the same line
+                spots = [army.spot(group[n % len(group)], SPOTS[(n + 1) % len(SPOTS)], depth)
+                         for n in range(amount)]
+            points = [shot.px(p) for p in spots]
+            for start in range(0, len(points), 8):
+                if start:
                     self._wait(BATCH_PAUSE)
                 self._check_stop()
-                self.adb.tap_many(points[first:first + 8])
+                self.adb.tap_many(points[start:start + 8])
             self._wait(COUNT_PAUSE)
-            left = army.card_count(self._shot(), slot.left, slot.right)
-            if left is None:  # look once more before believing it
-                self._wait(0.4)
-                left = army.card_count(self._shot(), slot.left, slot.right)
-            if not left:  # counter gone or x0: everything is deployed
-                return LINE_STEPS[step], slot.count
-            if left < remaining:
-                landed = LINE_STEPS[step]
-            elif whole or used >= len(SPOTS):
-                # Nothing arrives here: red line or edge of the map, try a line next to this one
-                if step + 1 >= len(LINE_STEPS):
-                    break
-                step, used = step + 1, 0
-            remaining = left
+            left = self._cards_left(slot)
+            if left is None:  # something is still there: go on until the card turns grey
+                unread, remaining = unread + 1, 1
+                if unread % UNREAD_TAPS == 0:
+                    number += 1
+                continue
+            if unread:  # readable again: believe it
+                unread, remaining = 0, max(remaining, left)
+            if left < remaining or not left:
+                if not set(group) <= set(sides) and (not landed or landed[0] != group):
+                    self.log(f"Not enough room on the chosen side, using {SIDE_NAMES[group[0]]} as well.")
+                self._on_side[group] = self._on_side.get(group, 0) + remaining - left
+                landed, remaining, misses = places[number], left, 0
+                if not remaining:
+                    return landed, slot.count
+                continue
+            misses += 1
+            if misses == 2:
+                number, misses = number + 1, 0
         self.log(f"{remaining} troops could not be deployed.", "warn")
         return landed, slot.count - remaining
 
-    def _deploy_hero(self, shot, slot, sides, outward: float, spots: list) -> bool:
-        """Places one hero. The card is only tapped again while it is clearly still waiting,
-        because a second tap on a placed hero uses up the ability. spots: places to try; the one
-        that works moves to the front for the next hero."""
-        if army.hero_deployed(shot.image, slot.left, slot.right):
-            return False  # grey before the battle: the hero is not available (for example upgrading)
-        for place in list(spots):
-            along, extra = place
-            self._tap((slot.x, slot.y), 0.15)
-            self._tap(shot.px(army.spot(sides[0], along, outward + extra)), 0.5)
-            for _ in range(2):
-                if army.hero_deployed(self._shot().image, slot.left, slot.right):
-                    spots.remove(place)
-                    spots.insert(0, place)
-                    return True
-                self._wait(0.4)
+    def _deploy_hero(self, shot, slot, sides, used, number: int, heroes: int, taken: list) -> bool:
+        """Places one hero at its own place: the heroes are spread along the side of the troops. The
+        card is only tapped again while it is clearly still waiting, because a second tap on a placed
+        hero uses up the ability. taken: where heroes already stand (pixels), which stays free."""
+        share = (number + 1) / (heroes + 1)
+        places = self._places(sides, used)
+        tries = 0
+        for group, depth in places:
+            side = group[number % len(group)]
+            for shift in HERO_SHIFTS:
+                point = shot.px(army.spot(side, share + shift, depth))
+                if any((point[0] - x) ** 2 + (point[1] - y) ** 2 < (HERO_GAP * shot.width / 1600) ** 2
+                       for x, y in taken):
+                    continue
+                self._tap((slot.x, slot.y), 0.15)
+                self._tap(point, 0.5)
+                for _ in range(2):
+                    if army.hero_deployed(self._shot().image, slot.left, slot.right):
+                        taken.append(point)
+                        return True
+                    self._wait(0.4)
+                tries += 1
+                if tries >= HERO_TRIES:
+                    self.log("A hero could not be deployed.", "warn")
+                    return False
         self.log("A hero could not be deployed.", "warn")
         return False
 
@@ -999,7 +1055,7 @@ class Bot:
             self._warn_once("builder", "No free builder: the game needs one for walls, skipping for now.")
             return False
         self.status = "Upgrading walls…"
-        self.log(f"Storage over half full ({notify.short(storage[0])} gold, {notify.short(storage[1])} "
+        self.log(f"Storage over {WALL_TRIGGER:.0%} full ({notify.short(storage[0])} gold, {notify.short(storage[1])} "
                  "elixir): upgrading walls.")
         money = {"gold": storage[0], "elixir": storage[1]}
         done, problem, skipped = 0, "No affordable wall was found in the builder list.", set()
