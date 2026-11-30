@@ -37,6 +37,7 @@ above. The file is not signed, so Windows may show "Windows protected your PC": 
 | Select Army | Chooses the deployment pattern for your trained army (line, compact group or all around). |
 | Spells | None, Rage Spells (purple spell cards) or Totem Spells (the other spell cards). Cast in two halves: near the edge first, deeper a few seconds later. |
 | Minimum Loot | The opponent needs at least this much gold **and** this much elixir. Otherwise it presses "Next" (every "Next" costs gold). |
+| Auto Lower Loot | Each time this passes without a match (default 2 minutes), the Minimum Loot drops by 15% of your value, at most to half. After an attack the search starts from your value again. |
 | Max Storage Capacity | Your storage size (up to 31M); used for "stop when full" and wall upgrades. |
 | Deployment Style | Random (one of the two upper sides, which are fully visible), **Most Loot** (see below), a fixed side or all sides. |
 | Deploy Heroes Automatically | **Off by default.** Hero cards are never touched while off. |
@@ -47,6 +48,13 @@ above. The file is not signed, so Windows may show "Windows protected your PC": 
 | Donate Troops Before Attack (Beta) | Answers donation requests in the clan chat. Never spends gems. |
 
 **Beta** features have not been verified on the real game yet.
+
+## Discord
+
+**Account** tab → **Connect Discord Account** takes a webhook address of your own channel. While the bot
+runs it then sends a farm report every 1, 5, 15, 30 or 60 minutes (or never): gold, elixir and dark elixir
+with what is new and the amount per hour, attacks, searched villages, upgraded walls, your storage and
+what the bot is doing. A last report follows when the bot stops.
 
 ## Running in the background
 

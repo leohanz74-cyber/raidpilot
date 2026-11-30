@@ -57,6 +57,7 @@ function applySettings(settings) {
   const connected = !!settings.webhook;
   $("#discord").textContent = connected ? "Discord Connected ✓" : "Connect Discord Account";
   $("#webhook-remove").hidden = !connected;
+  $("#report-hint").hidden = connected;
 }
 
 async function save(key, value) {

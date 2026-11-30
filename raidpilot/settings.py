@@ -24,6 +24,12 @@ STYLES = {
     "br": "Bottom Right",
     "all": "All Sides",
 }
+# Minutes without a match until the Minimum Loot is lowered by one step
+LOWER_AFTER = {"0": "Never", "1": "After 1 minute", "2": "After 2 minutes", "3": "After 3 minutes",
+               "5": "After 5 minutes", "10": "After 10 minutes"}
+# Minutes between two farm reports to Discord
+REPORT_EVERY = {"0": "Off", "1": "1 minute", "5": "5 minutes", "15": "15 minutes", "30": "30 minutes",
+                "60": "1 hour"}
 UNAVAILABLE = {"mode": ("builder",)}
 
 DEFAULTS = {
@@ -41,10 +47,13 @@ DEFAULTS = {
     "stop_full": False,
     "donate": False,
     "webhook": "",
+    "lower_after": "2",
+    "report_every": "1",
 }
 MAX_CAPACITY = 31_000_000
 RANGES = {"min_loot": (0, 3_000_000), "max_storage": (1_000_000, MAX_CAPACITY)}
-_CHOICES = {"mode": MODES, "army": ARMIES, "spell": SPELLS, "style": STYLES}
+_CHOICES = {"mode": MODES, "army": ARMIES, "spell": SPELLS, "style": STYLES,
+            "lower_after": LOWER_AFTER, "report_every": REPORT_EVERY}
 _WEBHOOKS = ("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")
 
 
@@ -93,4 +102,4 @@ def update(key: str, value) -> dict:
 
 
 def choices() -> dict:
-    return {"mode": MODES, "army": ARMIES, "spell": SPELLS, "style": STYLES}
+    return dict(_CHOICES)

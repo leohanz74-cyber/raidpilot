@@ -2,6 +2,7 @@
 import pytest
 from raidpilot import settings
 from raidpilot.bot import Bot
+from raidpilot import notify
 from raidpilot.logbook import Log
 from raidpilot.screen import Screen
 from raidpilot.stats import Stats
@@ -445,4 +446,51 @@ def test_a_fault_in_the_wall_upgrade_does_not_stop_the_bot(ocr, monkeypatch):
     assert not bot.last_error and stats.session["attacks"] == 1 and game.state == "home", log
     assert any(line.startswith("The wall upgrade failed, attacking goes on.") and "boom" in line
                for line in log), log
+
+
+def test_minimum_loot_is_lowered_when_nobody_is_found(ocr):
+    # Every village has 700k: too little for 900k, enough after one step (765k is not, 630k after two is)
+    game = FakeGame(loots=[(700_000, 700_000, 0)])
+    bot, stats, log = run_bot(game, ocr, spell="none", min_loot=900_000, lower_after="1")
+    assert not bot.last_error and stats.session["attacks"] == 1, log
+    lowered = [line for line in log if line.startswith("Nothing found for")]
+    assert [line.split("now taking ")[1].split(" ")[0] for line in lowered] == ["765k", "630k"], lowered
+    assert bot._dry_since is None, "the next search starts from the set value again"
+    assert stats.session["searches"] > 5
+
+
+def test_minimum_loot_never_drops_below_half_and_can_stay_fixed(ocr):
+    bot = Bot(FakeGame(), ocr, dict, Stats("test"), Log(to_file=False), clock=lambda: 3600.0)
+    bot._dry_since = 0.0
+    assert bot._wanted_loot({"min_loot": 900_000, "lower_after": "2"}) == 450_000
+    assert bot._wanted_loot({"min_loot": 900_000, "lower_after": "0"}) == 900_000
+    bot._dry_since = 3600.0 - 119
+    assert bot._wanted_loot({"min_loot": 900_000, "lower_after": "2"}) == 900_000
+    bot._dry_since = None
+    assert bot._wanted_loot({"min_loot": 900_000, "lower_after": "2"}) == 900_000
+
+
+def test_farm_reports_go_to_discord_every_minute(ocr, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda url, text, log=None, wait=False, embed=None: sent.append(
+        (url, text, embed)))
+    game = FakeGame(loots=[(900_000, 900_000, 0)])
+    hook = "https://discord.com/api/webhooks/1/test"
+    bot, stats, log = run_bot(game, ocr, attacks=3, spell="none", webhook=hook, report_every="1")
+    assert not bot.last_error, log
+    reports = [embed for url, title, embed in sent if title == "RaidPilot · Farm report"]
+    assert 1 <= len(reports) <= game.clock() / 60 + 1 and sent[-1][1] == "RaidPilot stopped: Stopped", sent
+    fields = {field["name"]: field["value"] for field in reports[-1]["fields"]}
+    assert "since the last report" in fields["Gold"], fields
+    assert fields["Storage"].endswith("elixir") and "Status" in fields and "(+" in fields["Attacks"], fields
+    assert all(url == hook for url, _, _ in sent)
+
+
+def test_farm_reports_can_be_switched_off(ocr, monkeypatch):
+    sent = []
+    monkeypatch.setattr(notify, "send", lambda url, text, log=None, wait=False, embed=None: sent.append(text))
+    game = FakeGame(loots=[(900_000, 900_000, 0)])
+    run_bot(game, ocr, attacks=3, spell="none", webhook="https://discord.com/api/webhooks/1/test",
+            report_every="0")
+    assert sent == ["RaidPilot stopped: Stopped"]
 

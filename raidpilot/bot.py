@@ -42,6 +42,8 @@ WALLS_PER_VISIT = 15
 WALL_SCROLLS = 22         # swipes through the builder list while looking for walls
 WALL_TRIGGER = 0.5        # walls are upgraded once a storage is this full
 WALL_FLOOR = 1_000_000    # after buying, stop when gold and elixir are both below this
+LOWER_STEP = 0.15         # how much of the Minimum Loot one step takes away
+LOWER_FLOOR = 0.5         # it is never lowered below this share
 WALL_PAUSE = 5            # village visits without a new try after walls did not work
 ZOOM_CHANGE = 20          # screen.view_change from which a zoom really moved the camera
 REWARD_TAPS = 30          # taps through reward screens before giving up
@@ -79,6 +81,12 @@ class Bot:
         self.on_capture = on_capture
         self._zoomed = False
         self._counted = False
+        self._dry_since = None       # since when the search has found nobody
+        self._lowered = None         # the lowered Minimum Loot that was logged last
+        self._storage = None         # own gold and elixir as last seen
+        self._reported = None        # statistics at the last farm report
+        self._report_from = 0.0
+        self._report_check = 0.0
         self._wall_pause = 0
         self._finder = None
         self._reward_stuck = False
@@ -119,6 +127,10 @@ class Bot:
         self._warned = set()
         self._zoomed = False
         self._wall_pause = 0
+        self._dry_since = self._lowered = self._storage = None
+        self._reported = dict(self.stats.session)
+        self._report_from = self.clock()
+        self._report_check = 0.0
         adb_errors = 0
         reason = "Stopped"
         if power.keep_awake(True):
@@ -158,7 +170,7 @@ class Bot:
             self.stats.stop()
             self.status = "Error" if self.last_error else "Ready"
             self.log("Bot stopped.")
-            self._report(f"RaidPilot stopped: {reason}")
+            self._report(f"RaidPilot stopped: {reason}"[:250])
 
     # ---------- helpers ----------
     def _dismiss(self, shot) -> None:
@@ -182,6 +194,8 @@ class Bot:
         else:
             self._stop.wait(seconds)
         self._check_stop()
+        if self._reported is not None:  # only while run() is at work
+            self._report_if_due()
 
     def _shot(self):
         self._check_stop()
@@ -286,13 +300,33 @@ class Bot:
             self._warned.add(key)
             self.log(text, level)
 
-    def _report(self, headline: str) -> None:
-        url = self.get_settings().get("webhook")
+    def _report(self, title: str, since_last: bool = False) -> None:
+        settings = self.get_settings()
+        url = settings.get("webhook")
         if not url:
             return
-        s = self.stats.snapshot()
-        notify.send(url, f"{headline}\nAttacks: {s['attacks']} · Gold: {notify.short(s['gold'])} · "
-                         f"Elixir: {notify.short(s['elixir'])} · Walls: {s['walls']}", self.log)
+        session = self.stats.snapshot()
+        extra = {}
+        if self._storage:
+            extra["Storage"] = f"{notify.short(self._storage[0])} gold\n{notify.short(self._storage[1])} elixir"
+        if since_last:
+            extra["Status"] = self.status
+            if self._lowered:
+                extra["Minimum loot now"] = f"{notify.short(self._lowered)} (set: {notify.short(settings['min_loot'])})"
+        embed = notify.report(title, session, self._reported if since_last else None, extra)
+        notify.send(url, title, self.log, embed=embed)
+        self._reported = session
+
+    def _report_if_due(self) -> None:
+        """The farm report every few minutes, whatever the bot is doing at that moment."""
+        now = self.clock()
+        if now < self._report_check:
+            return
+        self._report_check = now + 5
+        minutes = int(self.get_settings().get("report_every", "0"))
+        if minutes and now - self._report_from >= minutes * 60:
+            self._report_from = now
+            self._report("RaidPilot · Farm report", since_last=True)
 
     # ---------- emulator and game ----------
     def _online(self, search: bool = True) -> list:
@@ -529,12 +563,13 @@ class Bot:
             self._wait(0.4)
 
     def _check_storage(self, shot, settings) -> None:
-        if not (settings["stop_full"] or settings["walls"]):
+        if not (settings["stop_full"] or settings["walls"] or settings.get("webhook")):
             return
         values = shot.storage()
         if values is None:
             self._warn_once("storage", "The storage amounts at the top right cannot be read.")
             return
+        self._storage = values
         capacity = settings["max_storage"]
         if settings["walls"] and max(values) < capacity * WALL_TRIGGER:
             self._warn_once("walls_wait", f"Walls start once gold or elixir reaches "
@@ -545,7 +580,7 @@ class Bot:
                 self._wall_pause -= 1
             elif self._try_walls(settings):
                 home = self._go_home()
-                values = home.storage() or values
+                values = self._storage = home.storage() or values
                 self._ensure_zoom()  # the camera moved to the walls
         if settings["stop_full"] and min(values) >= capacity * 0.98:
             raise Done("Storages are full.")
@@ -583,6 +618,8 @@ class Bot:
     def _search(self, shot, settings):
         """Returns the loot of an opponent worth attacking, or None."""
         searches = unreadable = 0
+        if self._dry_since is None:
+            self._dry_since = self.clock()
         while True:
             self.status = f"Searching opponent {searches + 1}…"
             self._wait(0.3)
@@ -602,10 +639,11 @@ class Bot:
                     raise BotError("The loot cannot be read. Check that the resolution is 1600×900.")
             else:
                 unreadable = 0
-                good = min(loot[0], loot[1]) >= settings["min_loot"]
+                good = min(loot[0], loot[1]) >= self._wanted_loot(self.get_settings())
                 self.log(f"Opponent: {notify.short(loot[0])} gold, {notify.short(loot[1])} elixir"
                          + (" → attacking" if good else " → next"), "good" if good else "info")
                 if good:
+                    self._dry_since = self._lowered = None
                     return loot
             searches += 1
             self.stats.add(searches=1)
@@ -630,6 +668,23 @@ class Bot:
                 self.failures += 1
                 self.log("No new opponent was found.", "warn")
                 return None
+
+    def _wanted_loot(self, settings) -> int:
+        """The Minimum Loot, lowered step by step the longer no opponent has had it."""
+        minimum, minutes = settings["min_loot"], int(settings.get("lower_after", "0"))
+        if not minutes or self._dry_since is None:
+            self._lowered = None
+            return minimum
+        steps = int((self.clock() - self._dry_since) // (minutes * 60))
+        if not steps:
+            self._lowered = None
+            return minimum
+        wanted = int(round(minimum * max(LOWER_FLOOR, 1 - LOWER_STEP * steps), -3))
+        if wanted != self._lowered:
+            self._lowered = wanted
+            self.log(f"Nothing found for {int((self.clock() - self._dry_since) // 60)} min: now taking "
+                     f"{notify.short(wanted)} gold and elixir each (set: {notify.short(minimum)}).", "warn")
+        return wanted
 
     def _detect_slots(self, wanted):
         """The troop bar. It may still be sliding in or a counter may be hidden, so look several times."""
@@ -914,8 +969,6 @@ class Bot:
         self._counted = True
         self.failures = 0
         self.log(f"Attack finished: +{notify.short(gold)} gold, +{notify.short(elixir)} elixir", "good")
-        if self.stats.session["attacks"] % 10 == 0:
-            self._report("RaidPilot status")
         point = shot.button("return_home")
         if point:
             self._tap(point, 0.8)

@@ -24,6 +24,10 @@
       <label class="row">Spells<select data-setting="spell"></select></label>
       <label class="slider"><span>Minimum Loot (Gold and Elixir each) <output></output></span>
         <input type="range" data-setting="min_loot" min="0" max="3000000" step="1000"></label>
+      <div>
+        <label class="row">Auto Lower Loot<select data-setting="lower_after"></select></label>
+        <p class="hint">15% less each time this passes without a match, at most down to half.</p>
+      </div>
       <label class="slider"><span>Max Storage Capacity <output></output></span>
         <input type="range" data-setting="max_storage" min="1000000" max="31000000" step="100000"></label>
     </div>
@@ -92,6 +96,10 @@
       <dt>Total Runtime</dt><dd id="t-runtime">0m</dd>
     </dl>
     <button class="discord" id="discord">Connect Discord Account</button>
+    <div class="card">
+      <label class="row">Farm Report Every<select data-setting="report_every"></select></label>
+      <p class="hint" id="report-hint">Connect Discord to receive the reports.</p>
+    </div>
     <form class="card stack" id="discord-panel" hidden>
       <p>In Discord: channel settings → Integrations → Webhooks → New Webhook → Copy URL.</p>
       <input id="webhook" type="password" placeholder="https://discord.com/api/webhooks/…" aria-label="Webhook address">

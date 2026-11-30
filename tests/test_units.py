@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
-from raidpilot import army, layout, power, selftest, settings, storages, store, templates, updater, zoom
+from raidpilot import army, layout, notify, power, selftest, settings, storages, store, templates, updater, zoom
 from raidpilot.adb import Adb, decode_raw
 from raidpilot.api import Api
 from raidpilot.bot import Bot
@@ -458,3 +458,26 @@ def test_zoom_methods_and_mouse_wheel(monkeypatch):
     assert adb.zoom_out((1600, 900)) and sent[-1].startswith("sendevent ")
     adb.zoom_method = "wheel"
     assert adb.zoom_out((1600, 900)) and sent[-1].startswith("input mouse scroll")
+
+
+def test_new_settings_keep_old_files_and_reject_nonsense():
+    store.save(settings.FILE, {"schema": 3, "min_loot": 815_000})
+    config = settings.load()
+    assert (config["min_loot"], config["lower_after"], config["report_every"]) == (815_000, "2", "1")
+    assert settings.update("report_every", "15")["report_every"] == "15"
+    with pytest.raises(ValueError):
+        settings.update("lower_after", "7")
+    assert set(settings.choices()["report_every"]) == {"0", "1", "5", "15", "30", "60"}
+
+
+def test_farm_report_card_shows_totals_news_and_rate():
+    before = dict.fromkeys(("gold", "elixir", "dark", "attacks", "walls", "searches", "runtime"), 0)
+    now = dict(before, gold=3_000_000, elixir=2_000_000, attacks=4, searches=20, walls=1, runtime=1800)
+    before.update(gold=2_200_000, attacks=3)
+    card = notify.report("RaidPilot · Farm report", now, before, {"Status": "Fighting"})
+    fields = {field["name"]: field["value"] for field in card["fields"]}
+    assert fields["Gold"] == "**3.0M**\n+800k since the last report\n6.0M per hour", fields
+    assert fields["Attacks"] == "4 (+1)" and fields["Status"] == "Fighting" and card["footer"]["text"] == "Running for 30m"
+    early = notify.report("x", dict(now, runtime=30))
+    assert "per hour" not in str(early) and "since" not in str(early)
+
